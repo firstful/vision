@@ -76,7 +76,7 @@
 <body>
 <header>
   <h1>vision</h1>
-  <select id="model"></select>
+  <select id="model"><option value="moondream2">moondream2</option></select>
   <button class="ghost" id="clear" title="Clear results">clear</button>
   <span id="status"></span>
 </header>
@@ -104,6 +104,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const modelSel = $("model");
+const DEFAULT_MODEL = "moondream2";   // contract default — works even if /v1/models is unreachable
 let img = null;          // { dataUri, naturalW, naturalH }
 let boxes = [];          // last detect boxes {x1,y1,x2,y2}
 let busy = false;
@@ -121,18 +122,19 @@ function addMsg(role, text, meta) {
   return el;
 }
 
-async function loadModels() {
+async function loadModels(attempt = 1) {
   try {
     const r = await fetch("/v1/models");
     const j = await r.json();
     const ids = (j.data || []).map((m) => m.id);
+    if (!ids.length) ids.push(DEFAULT_MODEL);
     modelSel.innerHTML = "";
     for (const id of ids) { const o = document.createElement("option"); o.value = id; o.textContent = id; modelSel.appendChild(o); }
     $("status").textContent = ids.length + " model" + (ids.length === 1 ? "" : "s");
     $("status").className = "ok";
   } catch (e) {
+    if (attempt < 2) { setTimeout(() => loadModels(attempt + 1), 2000); return; }
     $("status").textContent = "models: unreachable";
-    $("status").className = "warn";
   }
 }
 async function pollHealth() {
@@ -216,7 +218,7 @@ async function callCap(path, body) {
   const r = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(Object.assign({ model: modelSel.value, image: img.dataUri }, body)),
+    body: JSON.stringify(Object.assign({ model: modelSel.value || DEFAULT_MODEL, image: img.dataUri }, body)),
   });
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
