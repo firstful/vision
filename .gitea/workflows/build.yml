@@ -3,6 +3,13 @@ name: build
 # Build + push all three vision images (API service, Moondream2 worker, and the
 # Florence-2 detect worker) to the Gitea registry via the reusable build-python
 # pipeline. Tags: :latest + :<sha8>.
+#
+# Jobs are CHAINED with needs: — the self-hosted runner has capacity 1
+# (config.yaml, no capacity key -> maxParallel=1). Gitea dispatches parallel
+# jobs to the runner anyway, and the runner claims tasks faster than it can
+# start them; the unstarted jobs get CANCELLED server-side (observed live
+# 2026-08-10: exactly one of three jobs succeeded per attempt, the rest
+# cancelled in 1s with no runner-side error). Serial builds fix it.
 
 on: [push]
 
@@ -14,6 +21,7 @@ jobs:
     secrets: inherit
 
   build-worker:
+    needs: build-api
     uses: reeds/ci-pipelines/.gitea/workflows/build-python.yml@main
     with:
       image: reeds/vision-worker
@@ -21,6 +29,7 @@ jobs:
     secrets: inherit
 
   build-detect-worker:
+    needs: build-worker
     uses: reeds/ci-pipelines/.gitea/workflows/build-python.yml@main
     with:
       image: reeds/vision-detect-worker
