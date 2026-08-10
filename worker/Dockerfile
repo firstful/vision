@@ -31,11 +31,19 @@ RUN set -eux; \
 
 # Model volume (hostPath on the GPU node — local disk, NOT NFS: the
 # llama-vulkan lesson, models on NFS stall with nfs_file_read D-states).
+#
+# --chat-template-file is REQUIRED: the official moondream2-gguf carries NO
+# tokenizer.chat_template metadata, so llama-server falls back to a default
+# (llama3/ChatML) that lacks the <image> placeholder -> image embeddings are
+# misplaced -> the model EOSes on the first token (observed live 2026-08-10,
+# empty describe/kind/query output). The Moondream2 HF chat template lives in
+# worker/chat-template.txt (ChatML-style, <image> before the user content).
 ENV MODELS_DIR=/opt/models \
     LD_LIBRARY_PATH=/opt/llama \
-    LLAMA_ARGS="--host 0.0.0.0 --port 8080 --ctx-size 4096 -ngl 99 --alias moondream2 --temp 0.1"
+    LLAMA_ARGS="--host 0.0.0.0 --port 8080 --ctx-size 4096 -ngl 99 --alias moondream2 --temp 0.1 --chat-template-file /opt/chat-template.txt"
 
 COPY worker/entrypoint.sh /entrypoint.sh
+COPY worker/chat-template.txt /opt/chat-template.txt
 RUN chmod +x /entrypoint.sh
 
 EXPOSE 8080
