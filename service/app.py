@@ -199,6 +199,11 @@ def _call_capability(cap: str, image_data_uri: str, question: str = "", obj: str
     raise VisionError(500, f"unknown capability: {cap}")
 
 
+# Florence-2 detect worker (real boxes; see detect-worker/app.py). Empty string
+# keeps the legacy Moondream prompt fallback.
+VISION_DETECT_BASE = os.environ.get("VISION_DETECT_BASE", "").rstrip("/")
+
+
 def _detect_boxes(image_data_uri: str, obj: str) -> list[dict]:
     """Best-effort detect: prompt the model, parse obj(x1,y1,x2,y2) tokens.
 
@@ -206,6 +211,21 @@ def _detect_boxes(image_data_uri: str, obj: str) -> list[dict]:
     'person(0.1,0.2,0.3,0.4)'. Convert to pixels, top-left origin (spec §4).
     Any parse failure degrades to [] (spec §5: detect degrades to []).
     """
+    # Primary path: Florence-2 detect worker (open-vocabulary <OD>).
+    # Moondream2 via llama.cpp cannot free-form detect (verified live 2026-08-10:
+    # every detect prompt returns prose). The API degrades to [] if the worker
+    # is unreachable, per spec §5 — the fallback below rarely fires.
+    if VISION_DETECT_BASE:
+        try:
+            resp = _http().post(
+                f"{VISION_DETECT_BASE}/detect",
+                json={"image": image_data_uri, "object": obj},
+                timeout=90.0,
+            )
+            resp.raise_for_status()
+            return (resp.json() or {}).get("objects") or []
+        except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.TransportError, ValueError):
+            return []
     try:
         answer = _chat(f"Detect {obj} in this image. Answer with exactly one line: {obj}(x1,y1,x2,y2)", image_data_uri)
     except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.TransportError):
