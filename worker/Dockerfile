@@ -36,8 +36,11 @@ RUN set -eux; \
 # tokenizer.chat_template metadata, so llama-server falls back to a default
 # (llama3/ChatML) that lacks the <image> placeholder -> image embeddings are
 # misplaced -> the model EOSes on the first token (observed live 2026-08-10,
-# empty describe/kind/query output). The Moondream2 HF chat template lives in
-# worker/chat-template.txt (ChatML-style, <image> before the user content).
+# empty describe/kind/query output). The CORRECT format is the one the GGUF
+# repo ships in moondream2.preset.json — `<image>\n\nQuestion: X\n\nAnswer:`
+# (ChatML-style <|user|> wrappers are NOT in this vocab -> also EOS; verified
+# empirically: preset format generates, ChatML doesn't). Template lives in
+# worker/chat-template.txt.
 ENV MODELS_DIR=/opt/models \
     LD_LIBRARY_PATH=/opt/llama \
     LLAMA_ARGS="--host 0.0.0.0 --port 8080 --ctx-size 4096 -ngl 99 --alias moondream2 --temp 0.1 --chat-template-file /opt/chat-template.txt"
