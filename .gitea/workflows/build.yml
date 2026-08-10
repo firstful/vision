@@ -1,0 +1,20 @@
+name: build
+
+# Build + push both vision images (API service + Moondream2 worker) to the
+# Gitea registry via the reusable build-python pipeline. Tags: :latest + :<sha8>.
+
+on: [push]
+
+jobs:
+  build-api:
+    uses: reeds/ci-pipelines/.gitea/workflows/build-python.yml@main
+    with:
+      image: reeds/vision
+    secrets: inherit
+
+  build-worker:
+    uses: reeds/ci-pipelines/.gitea/workflows/build-python.yml@main
+    with:
+      image: reeds/vision-worker
+      dockerfile: worker/Dockerfile
+    secrets: inherit
