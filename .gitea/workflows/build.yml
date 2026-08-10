@@ -4,12 +4,13 @@ name: build
 # Florence-2 detect worker) to the Gitea registry via the reusable build-python
 # pipeline. Tags: :latest + :<sha8>.
 #
-# Jobs are CHAINED with needs: — the self-hosted runner has capacity 1
-# (config.yaml, no capacity key -> maxParallel=1). Gitea dispatches parallel
-# jobs to the runner anyway, and the runner claims tasks faster than it can
-# start them; the unstarted jobs get CANCELLED server-side (observed live
-# 2026-08-10: exactly one of three jobs succeeded per attempt, the rest
-# cancelled in 1s with no runner-side error). Serial builds fix it.
+# NOTE (2026-08-10): these jobs run in PARALLEL and must stay that way. A brief
+# experiment chaining them with needs: (api -> worker -> detect-worker) is
+# reverted — the serialization was a misdiagnosis. The real failure that day:
+# a duplicate host-level gitea-runner (systemctl start on sutliffserver) shared
+# the k8s runner's registration and stole/cancelled tasks + double-mounted the
+# Docker socket. The k3s runner pod (ns gitea-runner, DinD socket) is the only
+# runner; host runner stopped + disabled. See ops/vision.md.
 
 on: [push]
 
@@ -21,7 +22,6 @@ jobs:
     secrets: inherit
 
   build-worker:
-    needs: build-api
     uses: reeds/ci-pipelines/.gitea/workflows/build-python.yml@main
     with:
       image: reeds/vision-worker
@@ -29,7 +29,6 @@ jobs:
     secrets: inherit
 
   build-detect-worker:
-    needs: build-worker
     uses: reeds/ci-pipelines/.gitea/workflows/build-python.yml@main
     with:
       image: reeds/vision-detect-worker
