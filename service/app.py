@@ -20,9 +20,11 @@ import os
 import re
 from typing import Optional
 
+import pathlib
+
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from PIL import Image
 from pydantic import BaseModel
 
@@ -333,3 +335,20 @@ async def detect(req: DetectRequest):
     img, mime = decode_image(req.image)
     uri = to_data_uri(downscale(img), mime)
     return {"model": req.model, **_call_capability("detect", uri, obj=req.object)}
+
+
+# --------------------------------------------------------------------------
+# UI — playground page (mirrors llm.ffilt.us/ui, llm-gateway ui.html pattern)
+# --------------------------------------------------------------------------
+
+_UI_HTML = (pathlib.Path(__file__).resolve().parent / "ui.html").read_text(encoding="utf-8")
+
+
+@app.get("/", include_in_schema=False)
+async def index():
+    return RedirectResponse("/ui", status_code=307)
+
+
+@app.get("/ui", include_in_schema=False)
+async def ui():
+    return HTMLResponse(_UI_HTML)

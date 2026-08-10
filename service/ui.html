@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vision — image playground</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background: #111318; color: #e8eaf0; height: 100vh; display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+    background: #171a21; border-bottom: 1px solid #262a33; flex-wrap: wrap;
+  }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 600; }
+  select {
+    background: #1f232c; color: #e8eaf0; border: 1px solid #333a45;
+    border-radius: 6px; padding: 6px 10px; font-size: 13px; min-width: 160px;
+  }
+  #status { font-size: 12px; color: #8b93a3; margin-left: auto; }
+  #status.ok { color: #4ade80; }
+  #status.warn { color: #fbbf24; }
+  main { flex: 1; overflow: hidden; padding: 16px; display: flex; gap: 16px; min-height: 0; }
+  #stage {
+    flex: 0 0 46%; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  }
+  #drop {
+    flex: 1; border: 1px dashed #333a45; border-radius: 12px; background: #171a21;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    position: relative; min-height: 0; cursor: pointer;
+  }
+  #drop.over { border-color: #2456c9; background: #1a2130; }
+  #drop.hint { color: #8b93a3; font-size: 14px; text-align: center; padding: 24px; line-height: 1.7; }
+  #drop.hint b { color: #e8eaf0; }
+  #preview { max-width: 100%; max-height: 100%; display: none; object-fit: contain; }
+  #boxes { position: absolute; inset: 0; width: 100%; height: 100%; display: none; pointer-events: none; }
+  #toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #toolbar input[type=text] {
+    background: #1f232c; color: #e8eaf0; border: 1px solid #333a45;
+    border-radius: 6px; padding: 6px 10px; font-size: 13px; width: 130px;
+  }
+  #chat { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-right: 4px; }
+  .msg { max-width: 92%; padding: 10px 14px; border-radius: 12px; line-height: 1.5;
+         font-size: 14px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: #2456c9; }
+  .msg.assistant { align-self: flex-start; background: #1f232c; border: 1px solid #2c313c; }
+  .msg.err { align-self: center; background: #3a1d1d; border: 1px solid #7a2a2a; color: #ffb4b4; }
+  .msg code { background: #0d0f13; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  .msg pre { background: #0d0f13; padding: 10px; border-radius: 8px; overflow-x: auto; }
+  .msg pre code { padding: 0; }
+  .meta { font-size: 11px; color: #6b7280; margin-top: 6px; }
+  .typing::after { content: "\258d"; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .kind-badge {
+    display: inline-block; padding: 2px 10px; border-radius: 999px;
+    background: #2456c9; color: #fff; font-size: 13px; font-weight: 600;
+  }
+  footer { display: flex; gap: 8px; padding: 12px 16px; background: #171a21;
+           border-top: 1px solid #262a33; }
+  textarea {
+    flex: 1; resize: none; background: #1f232c; color: #e8eaf0; border: 1px solid #333a45;
+    border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 14px; min-height: 44px;
+  }
+  button {
+    background: #2456c9; color: #fff; border: 0; border-radius: 8px; padding: 9px 16px;
+    font: inherit; font-size: 13px; cursor: pointer;
+  }
+  button:disabled { opacity: .45; cursor: default; }
+  button.ghost { background: #262a33; }
+</style>
+</head>
+<body>
+<header>
+  <h1>vision</h1>
+  <select id="model"></select>
+  <button class="ghost" id="clear" title="Clear results">clear</button>
+  <span id="status"></span>
+</header>
+<main>
+  <section id="stage">
+    <div id="drop" class="hint">
+      <span>Drop an image here, <b>paste (Ctrl+V)</b>, or <b>click to browse</b>.<br>PNG / JPEG — screenshots work great.</span>
+      <img id="preview" alt="">
+      <canvas id="boxes"></canvas>
+    </div>
+    <input type="file" id="file" accept="image/png,image/jpeg" hidden>
+    <div id="toolbar">
+      <button id="describe" disabled>Describe</button>
+      <button id="kind" disabled>Kind</button>
+      <input type="text" id="object" placeholder="object (person, car…)" disabled>
+      <button id="detect" disabled>Detect</button>
+    </div>
+  </section>
+  <section id="chat"></section>
+</main>
+<footer>
+  <textarea id="input" placeholder="Ask a question about the image… (Enter to send, Shift+Enter for newline)"></textarea>
+  <button id="send" disabled>Send</button>
+</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const modelSel = $("model");
+let img = null;          // { dataUri, naturalW, naturalH }
+let boxes = [];          // last detect boxes {x1,y1,x2,y2}
+let busy = false;
+
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function addMsg(role, text, meta) {
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  el.innerHTML = text;
+  if (meta) { const m = document.createElement("div"); m.className = "meta"; m.textContent = meta; el.appendChild(m); }
+  $("chat").appendChild(el);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return el;
+}
+
+async function loadModels() {
+  try {
+    const r = await fetch("/v1/models");
+    const j = await r.json();
+    const ids = (j.data || []).map((m) => m.id);
+    modelSel.innerHTML = "";
+    for (const id of ids) { const o = document.createElement("option"); o.value = id; o.textContent = id; modelSel.appendChild(o); }
+    $("status").textContent = ids.length + " model" + (ids.length === 1 ? "" : "s");
+    $("status").className = "ok";
+  } catch (e) {
+    $("status").textContent = "models: unreachable";
+    $("status").className = "warn";
+  }
+}
+async function pollHealth() {
+  try {
+    const r = await fetch("/health");
+    const j = await r.json();
+    const el = $("status");
+    if (j.status === "ok") { el.textContent = "worker: ok · " + (j.model || "moondream2"); el.className = "ok"; }
+    else { el.textContent = "worker: " + (j.status || "?"); el.className = "warn"; }
+  } catch (e) { /* keep the models line; health flaps on deploys */ }
+}
+
+// ---- image intake: file picker, drag-drop, paste (screenshots) ----
+function downscale(fileOrBlob, maxEdge = 1024) {   // match server VISION_MAX_EDGE
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(fileOrBlob);
+    const im = new Image();
+    im.onload = () => {
+      const scale = Math.max(im.naturalWidth, im.naturalHeight) > maxEdge
+        ? maxEdge / Math.max(im.naturalWidth, im.naturalHeight) : 1;
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(im.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(im.naturalHeight * scale));
+      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve({ dataUri: c.toDataURL("image/jpeg", 0.85), naturalW: c.width, naturalH: c.height });
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not an image")); };
+    im.src = url;
+  });
+}
+function setImage(dataUri, naturalW, naturalH) {
+  img = { dataUri, naturalW, naturalH };
+  boxes = [];
+  const pv = $("preview");
+  pv.src = dataUri; pv.style.display = "block";
+  $("drop").classList.remove("hint", "over");
+  $("boxes").style.display = "block";
+  $("describe").disabled = $("kind").disabled = $("detect").disabled = $("send").disabled = false;
+  $("object").disabled = false;
+  $("input").focus();
+  drawBoxes();
+  addMsg("assistant", "Image loaded (" + naturalW + "×" + naturalH + "). Try <b>Describe</b>, <b>Kind</b>, or ask a question.");
+}
+async function onFile(file) {
+  if (!file || !/^image\/(png|jpeg)$/.test(file.type)) { addMsg("err", "Unsupported file type — use PNG or JPEG."); return; }
+  try {
+    const im = await downscale(file);
+    setImage(im.dataUri, im.naturalW, im.naturalH);
+  } catch (e) { addMsg("err", "Couldn't load image: " + e.message); }
+}
+$("file").onchange = () => { if ($("file").files[0]) onFile($("file").files[0]); $("file").value = ""; };
+$("drop").onclick = () => $("file").click();
+$("drop").ondragover = (e) => { e.preventDefault(); $("drop").classList.add("over"); };
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = (e) => { e.preventDefault(); $("drop").classList.remove("over"); onFile(e.dataTransfer.files[0]); };
+document.addEventListener("paste", (e) => {
+  for (const it of (e.clipboardData || {}).items || []) {
+    if (it.kind === "file" && /^image\//.test(it.type)) { onFile(it.getAsFile()); return; }
+  }
+});
+
+// ---- detect box overlay ----
+function drawBoxes() {
+  const cv = $("boxes"), pv = $("preview");
+  const ctx = cv.getContext("2d");
+  cv.width = pv.clientWidth; cv.height = pv.clientHeight;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!img || !boxes.length) return;
+  const sx = cv.width / img.naturalW, sy = cv.height / img.naturalH;
+  ctx.strokeStyle = "#4ade80"; ctx.lineWidth = 2;
+  for (const b of boxes) {
+    ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
+  }
+}
+window.addEventListener("resize", drawBoxes);
+
+// ---- capability calls ----
+async function callCap(path, body) {
+  const t0 = performance.now();
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ model: modelSel.value, image: img.dataUri }, body)),
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error((err.error && err.error.message) || ("HTTP " + r.status));
+  }
+  const j = await r.json();
+  return { j, ms: Math.round(performance.now() - t0) };
+}
+async function run(action, body, label) {
+  if (!img || busy) return;
+  busy = true;
+  addMsg("user", esc(label));
+  const bubble = addMsg("assistant", "");
+  bubble.classList.add("typing");
+  try {
+    const { j, ms } = await callCap(action, body);
+    bubble.classList.remove("typing");
+    if (action === "/v1/describe") bubble.innerHTML = renderText(j.text || "(empty response)");
+    else if (action === "/v1/kind") bubble.innerHTML = '<span class="kind-badge">' + esc(j.kind || "unknown") + "</span>";
+    else if (action === "/v1/query") bubble.innerHTML = renderText(j.answer || "(empty response)");
+    else if (action === "/v1/detect") {
+      boxes = j.objects || [];
+      drawBoxes();
+      bubble.innerHTML = boxes.length ? renderText(boxes.length + " object" + (boxes.length === 1 ? "" : "s") + " found") : "(no objects found)";
+    }
+    const m = document.createElement("div"); m.className = "meta"; m.textContent = (j.model || modelSel.value) + " · " + ms + " ms";
+    bubble.appendChild(m);
+  } catch (e) {
+    bubble.classList.remove("typing");
+    bubble.className = "msg err";
+    bubble.textContent = "Error: " + e.message;
+  } finally {
+    busy = false;
+  }
+}
+function renderText(t) { return esc(t); }
+
+$("describe").onclick = () => run("/v1/describe", {}, "Describe this image");
+$("kind").onclick = () => run("/v1/kind", {}, "Classify this image (kind)");
+$("detect").onclick = () => {
+  const obj = $("object").value.trim();
+  if (!obj) { $("object").focus(); return; }
+  run("/v1/detect", { object: obj }, "Detect: " + obj);
+};
+$("object").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("detect").click(); } });
+
+async function send() {
+  const text = $("input").value.trim();
+  if (!text || !img || busy) return;
+  $("input").value = "";
+  await run("/v1/query", { question: text }, text);
+}
+$("send").onclick = send;
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+$("clear").onclick = () => {
+  $("chat").innerHTML = "";
+  boxes = [];
+  drawBoxes();
+  addMsg("assistant", "Cleared. Drop an image or paste one to start.");
+};
+
+addMsg("assistant", "Welcome to the vision playground. Drop an image (or paste a screenshot) and I'll describe it, classify it, or answer questions about it.");
+loadModels();
+setInterval(pollHealth, 5000);
+</script>
+</body>
+</html>
