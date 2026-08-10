@@ -1,16 +1,14 @@
-# Moondream2 Vision Worker — Node Spec
+# Moondream2 Vision Worker — Node Runbook
 
-The doppelganger agent depends on a remote vision worker for ML perception
-(image captions + UI-element classification). This spec is what the worker
-node must provide so the agent can rely on it.
+> **Note:** this is a *backing-provider* runbook, service-internal. It is NOT
+> the consumer contract. The single public contract is `SPEC-VISION-API.md`
+> (the four capability endpoints). This runbook describes one way the
+> vision.ffilt.us service can serve Moondream2: a llama.cpp server speaking
+> OpenAI-compatible chat completions that the service adapts behind the
+> capability API.
 
-Status: **proposed** — worker not yet deployed. Until it is, the agent falls
-back to OCR-only perception (`Perception.error` set).
-
-## 1. Capability contract
-
-The worker is a **Moondream2** vision-language server behind an OpenAI-compatible
-HTTP API. It must expose:
+A Moondream2 vision-language server (llama.cpp + Vulkan) that the
+vision.ffilt.us service can use as its Moondream2 backend. It must expose:
 
 | Capability | Method | Shape |
 |---|---|---|

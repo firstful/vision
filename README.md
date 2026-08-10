@@ -8,15 +8,14 @@ One stable HTTP API answers four questions about an image — `describe`,
 
 ## Contents
 
-- `SPEC-VISION-API.md` — the authoritative contract. **Implement this.**
-- `reference/` — the reference client (what consumers send/expect).
+- `SPEC-VISION-API.md` — the single authoritative contract. **Implement this.**
+- `reference/` — the reference client (`client.py`) + capability vocabulary (`backend.py`).
+- `docs/WORKER-MOONDREAM-LLAMACPP.md` — a backing-provider runbook (service-internal, not the contract).
 
 ## Quick summary
 
-- OpenAI-compatible `POST /v1/chat/completions` (base64 `image_url`) is the
-  canonical wire format.
-- `POST /v1/describe`, `/v1/kind`, `/v1/query`, `/v1/detect` are the
-  abstracted capability endpoints.
+- `POST /v1/describe`, `/v1/kind`, `/v1/query`, `/v1/detect` — the only API.
+- Images travel as base64 `data:` URIs in the `image` field.
 - Default model id: `moondream2`.
 - Self-signed TLS; consumers use `verify=False` (same CA as `llm.ffilt.us`).
 
