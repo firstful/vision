@@ -7,6 +7,9 @@ torch>=2.2
 transformers==4.52.4
 accelerate
 safetensors
+# Florence-2's remote modeling code imports these at load time.
+einops
+timm
 Pillow
 fastapi
 uvicorn
