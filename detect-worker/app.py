@@ -137,7 +137,9 @@ def _detect(img: Image.Image, obj: str) -> list[dict]:
         ):
             parsed = _generate(img, prompt, task)
             od = parsed.get(task) or {}
-            bboxes, labels = od.get("bboxes") or [], od.get("labels") or []
+            # <OD> parses to {"labels": ...}; OVD parses to
+            # {"bboxes_labels": ...} — read whichever the task produced.
+            bboxes, labels = od.get("bboxes") or [], od.get("labels") or od.get("bboxes_labels") or []
             hits = [(b, l) for b, l in zip(bboxes, labels) if _match(l, obj)]
             if hits:
                 break
