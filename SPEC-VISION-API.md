@@ -92,30 +92,30 @@ Response:
 
 ### `POST /v1/detect`
 
-Bounding boxes for an object type. **Optional** — implement only if a
-backend supports it; otherwise return `[]`.
+Bounding boxes for an object type — **the flagship capability** (operator
+priority 2026-08-10). Open-vocabulary: any object name ("stool", "chair",
+"cat"). Backends without a box endpoint return `[]`.
 
 Request:
 ```json
-{ "model": "moondream2", "image": "data:image/jpeg;base64,...", "object": "person" }
+{ "model": "florence-2", "image": "data:image/jpeg;base64,...", "object": "person" }
 ```
 Response:
 ```json
-{ "model": "moondream2", "objects": [{"x1": 10, "y1": 20, "x2": 100, "y2": 200}] }
+{ "model": "florence-2", "objects": [{"x1": 10, "y1": 20, "x2": 100, "y2": 200}] }
 ```
 
 Coordinates are pixels in the decoded image, top-left origin.
 
 ## 5. Semantics
 
-- `kind` is implemented on top of `query` with the fixed prompt:
-  "Answer with exactly one word. What kind of user-interface element is
-  this? Choose from: button, link, input field, image, other." and the
-  answer mapped onto the 5-word vocabulary
-  (`button` / `link` / `input` / `image` / `unknown`).
+- `kind` is implemented without a model call: a color-palette heuristic
+  (photo vs screenshot; calibrated 2026-08-10 — screenshots have <2000
+  unique colors at 128px, photos ~12k) plus camera EXIF when present.
 - `describe` and `query` may return empty text `""` on failure; they MUST
   not raise.
-- `detect` degrades to `[]` on providers without a box endpoint.
+- `detect` degrades to `[]` on providers without a box endpoint (and when
+  the worker is unreachable).
 - Response `model` echoes the model id that served the request.
 
 ## 6. `GET /v1/models`
