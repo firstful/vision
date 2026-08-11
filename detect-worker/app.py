@@ -40,12 +40,25 @@ MAX_EDGE = int(os.environ.get("DETECT_MAX_EDGE", "1024"))
 
 # Tiny label-synonym map: user's word -> labels Florence-2 may emit.
 SYNONYMS = {
-    "stool": ["chair", "stool"],
+    "stool": ["chair", "stool", "seat"],
     "sofa": ["couch", "sofa"],
     "couch": ["sofa", "couch"],
     "tv": ["tv", "television", "screen", "monitor"],
     "cell phone": ["cell phone", "phone", "mobile"],
     "potted plant": ["potted plant", "plant"],
+    "can": ["can", "tin", "tin can", "paint can", "bucket", "container", "canister", "spray can", "jar", "cup", "pot"],
+    "app icons": ["app icons", "app icon", "icons", "icon", "apps", "app"],
+    "icon": ["icon", "icons", "app icon", "app icons", "apps", "app"],
+    "bottle": ["bottle", "jar", "can", "container", "vase"],
+    "cup": ["cup", "mug", "glass", "can"],
+    "chair": ["chair", "stool", "seat", "bench"],
+}
+
+# Extra OVD phrasings to try when the user's exact word finds nothing.
+PROMPT_VARIANTS = {
+    "can": ["can", "paint can", "bucket", "tin can", "container"],
+    "app icons": ["app icons", "icons", "app icon", "apps"],
+    "icon": ["icon", "app icon", "icons"],
 }
 
 app = FastAPI(title="vision-florence-worker", docs_url=None, redoc_url=None, openapi_url=None)
@@ -112,7 +125,7 @@ def _generate(img: Image.Image, prompt: str, task: str, max_new_tokens: int = 10
 
 def _match(label: str, obj: str) -> bool:
     """Label matches the requested object (case-insensitive substring + synonyms)."""
-    l = (label or "").lower()
+    l = (label or "").lower().strip()
     o = obj.strip().lower()
     if not o:
         return False
@@ -121,7 +134,31 @@ def _match(label: str, obj: str) -> bool:
     for syn in SYNONYMS.get(o, []):
         if syn in l:
             return True
+    # word-token overlap ("paint can" vs "can of paint")
+    lw, ow = set(l.split()), set(o.split())
+    if lw & ow:
+        return True
     return False
+
+
+def _ok_box(b, w, h) -> bool:
+    """Reject degenerate/sliver boxes (the model emits zero-area edge
+    artifacts — seen as polygons when it finds nothing)."""
+    try:
+        x1, y1, x2, y2 = (round(float(v)) for v in b)
+    except (TypeError, ValueError):
+        return False
+    bw, bh = x2 - x1, y2 - y1
+    if bw < 3 or bh < 3:
+        return False
+    if bw * bh < 25:
+        return False
+    # near-edge sliver: box hugging a border with sub-2% extent
+    if (x1 < 2 and x2 < 2) or (y1 < 2 and y2 < 2):
+        return False
+    if (x2 > w - 2 and x1 > w - 2) or (y2 > h - 2 and y1 > h - 2):
+        return False
+    return True
 
 
 def _detect(img: Image.Image, obj: str) -> list[dict]:
@@ -129,20 +166,39 @@ def _detect(img: Image.Image, obj: str) -> list[dict]:
         return []
     with _lock:  # serialize generate() on the single CPU model
         hits = []
-        # Specific-object pass: <OPEN_VOCABULARY_DETECTION>{obj} (the <OD>
+        seen = set()
+        # Specific-object pass: <OPEN_VOCABULARY_DETECTION>{phrase} (the <OD>
         # token asserts "only token in the text" — it is all-objects only).
-        for prompt, task in (
-            (f"<OPEN_VOCABULARY_DETECTION>{obj}", "<OPEN_VOCABULARY_DETECTION>"),
-            ("<OD>", "<OD>"),
-        ):
-            parsed = _generate(img, prompt, task)
-            od = parsed.get(task) or {}
-            # <OD> parses to {"labels": ...}; OVD parses to
-            # {"bboxes_labels": ...} — read whichever the task produced.
-            bboxes, labels = od.get("bboxes") or [], od.get("labels") or od.get("bboxes_labels") or []
-            hits = [(b, l) for b, l in zip(bboxes, labels) if _match(l, obj)]
-            if hits:
+        # Try the user's exact word first, then common phrasings — the model
+        # echoes the prompt label, so a near-synonym prompt can fire its
+        # detector when the exact word doesn't (e.g. "paint can" vs "can").
+        phrases = [obj] + [p for p in PROMPT_VARIANTS.get(obj.lower().strip(), []) if p.lower() != obj.lower().strip()]
+        for phrase in phrases[:4]:
+            if len(hits):
                 break
+            task = "<OPEN_VOCABULARY_DETECTION>"
+            parsed = _generate(img, f"{task}{phrase}", task)
+            od = parsed.get(task) or {}
+            bboxes = od.get("bboxes") or []
+            labels = od.get("labels") or od.get("bboxes_labels") or []
+            for b, l in zip(bboxes, labels):
+                if not _match(l, obj) or not _ok_box(b, img.width, img.height):
+                    continue
+                key = (round(float(b[0])), round(float(b[1])), round(float(b[2])), round(float(b[3])))
+                if key in seen:
+                    continue
+                seen.add(key)
+                hits.append((b, l))
+        log_detect(obj, phrases, "ovd", [(l, b) for b, l in hits])
+        if not hits:
+            # Fallback: <OD> all-objects, filtered by label match.
+            parsed = _generate(img, "<OD>", "<OD>")
+            od = parsed.get("<OD>") or {}
+            bboxes, labels = od.get("bboxes") or [], od.get("labels") or []
+            for b, l in zip(bboxes, labels):
+                if _match(l, obj) and _ok_box(b, img.width, img.height):
+                    hits.append((b, l))
+            log_detect(obj, ["<OD>"], "od", [(l, b) for b, l in hits])
     objects = []
     for bbox, _label in hits:
         try:
@@ -151,13 +207,23 @@ def _detect(img: Image.Image, obj: str) -> list[dict]:
             continue
         objects.append(
             {
-                "x1": max(0, x1),
-                "y1": max(0, y1),
-                "x2": min(img.width, x2),
-                "y2": min(img.height, y2),
+                "x1": max(0, min(img.width, x1)),
+                "y1": max(0, min(img.height, y1)),
+                "x2": max(0, min(img.width, x2)),
+                "y2": max(0, min(img.height, y2)),
             }
         )
     return objects
+
+
+def log_detect(obj: str, prompts: list, stage: str, hits: list):
+    """One-line request log for diagnosing 'no objects found' (kubectl logs)."""
+    try:
+        line = "detect obj=%r stage=%s prompts=%s hits=%s" % (
+            obj, stage, prompts[:3], [(l, [round(float(v)) for v in b]) for l, b in hits[:5]])
+        print(line, flush=True)
+    except Exception:
+        pass
 
 
 def _describe(img: Image.Image) -> str:
