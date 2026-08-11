@@ -177,10 +177,12 @@ def _answer_question(img: Image.Image, question: str) -> str:
 
 
 def _kind(img: Image.Image) -> str:
-    """Cheap heuristic: photo vs screenshot vs document (no model call).
+    """Cheap heuristic: photo vs screenshot (no model call).
 
-    Screenshots have far fewer unique colors and large uniform regions;
-    photos have camera EXIF when available.
+    Screenshots have very few unique colors + large uniform regions;
+    photos have camera EXIF when available. Calibrated 2026-08-10:
+    a photo thumbnail (128px) has ~12k unique colors; a synthetic UI
+    screenshot has ~60. Threshold 2000 leaves wide margins both ways.
     """
     try:
         exif = img.getexif()
@@ -188,18 +190,14 @@ def _kind(img: Image.Image) -> str:
             return "photo"
     except Exception:
         pass
-    # Downscale to <=96px, count unique colors.
     small = img.copy()
-    small.thumbnail((96, 96), Image.LANCZOS)
+    small.thumbnail((128, 128), Image.LANCZOS)
     try:
         colors = small.getcolors(maxcolors=1 << 24)
     except ValueError:
         colors = None
     unique = len(colors) if colors else 1 << 24
-    if unique < 2048:
-        return "screenshot"
-    if unique < 32768 and (img.width * img.height) <= 4_000_000:
-        # Small images with limited palette are usually renders/screenshots.
+    if unique < 2000:
         return "screenshot"
     return "photo"
 

@@ -46,7 +46,9 @@ Every request carries an image as a base64 `data:` URI in the field named
 ## 4. Capability endpoints (the contract)
 
 Four `POST` endpoints, each with `model` + `image`, returning plain text.
-`model` defaults to `moondream2` when omitted.
+`model` defaults to `florence-2` when omitted (2026-08-10: the service now
+runs a single model — Florence-2-base-ft — for every capability; Moondream2
+was dropped because it cannot free-form detect).
 
 ### `POST /v1/describe`
 
@@ -54,11 +56,11 @@ Dense caption of the whole image.
 
 Request:
 ```json
-{ "model": "moondream2", "image": "data:image/jpeg;base64,/9j/..." }
+{ "model": "florence-2", "image": "data:image/jpeg;base64,/9j/..." }
 ```
 Response:
 ```json
-{ "model": "moondream2", "text": "A login form with username and password fields." }
+{ "model": "florence-2", "text": "A login form with username and password fields." }
 ```
 
 ### `POST /v1/kind`
@@ -68,11 +70,11 @@ Classify a UI element crop into exactly one of:
 
 Request:
 ```json
-{ "model": "moondream2", "image": "data:image/jpeg;base64,..." }
+{ "model": "florence-2", "image": "data:image/jpeg;base64,..." }
 ```
 Response:
 ```json
-{ "model": "moondream2", "kind": "button" }
+{ "model": "florence-2", "kind": "button" }
 ```
 
 ### `POST /v1/query`
@@ -81,7 +83,7 @@ Free-form visual question.
 
 Request:
 ```json
-{ "model": "moondream2", "image": "data:image/jpeg;base64,...", "question": "What is the page title?" }
+{ "model": "florence-2", "image": "data:image/jpeg;base64,...", "question": "What is the page title?" }
 ```
 Response:
 ```json
@@ -149,10 +151,15 @@ Coordinates are pixels in the decoded image, top-left origin.
 
 | Provider | describe | kind | query | detect |
 |---|---|---|---|---|
-| Moondream2 (llama.cpp/Vulkan) | ✓ | ✓ | ✓ | ✓ |
+| **Florence-2 (transformers) — DEPLOYED (single provider)** | ✓ | ✓ | ✓ | ✓ |
 | Gemini Flash (native REST) | ✓ | ✓ | ✓ | ✗ |
 | GPT-4o / gpt-4o-mini | ✓ | ✓ | ✓ | ✗ |
-| Florence-2 (transformers) | ✓ | ✓ | ✓ | ✓ |
+| ~~Moondream2 (llama.cpp/Vulkan)~~ — dropped 2026-08-10 | — | — | — | — |
+
+Florence-2 serves all four capabilities (detect via `<OPEN_VOCABULARY_DETECTION>` /
+`<OD>`, describe via `<DETAILED_CAPTION>`, query via `<VQA>`, kind via a
+no-model heuristic). Moondream2 was removed because its llama.cpp GGUF cannot
+free-form detect (every prompt returns prose; verified live 2026-08-10).
 
 The service may route per-request or per-model; consumers never see this.
 The four capability endpoints above are the only thing consumers depend on.

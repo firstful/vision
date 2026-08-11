@@ -2,10 +2,11 @@
 
 These validate the SPEC-VISION-API contract (status codes, response shapes,
 degradation rules, error semantics) without needing a real vision model.
-The fake worker is a tiny OpenAI-compatible chat-completions server.
+The fake worker mirrors detect-worker/app.py's HTTP contract
+(/describe /kind /query /detect, image + question/object payloads).
 
 Run:  python -m pytest service/test_contract.py -q
-Env:  set VISION_WORKER_BASE to the fake worker before importing app.
+Env:  set VISION_FLORENCE_BASE to the fake worker before importing app.
 """
 
 import base64
@@ -15,8 +16,8 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-os.environ.setdefault("VISION_WORKER_BASE", "http://127.0.0.1:8899")
-os.environ.setdefault("VISION_MODEL", "moondream2")
+os.environ.setdefault("VISION_FLORENCE_BASE", "http://127.0.0.1:8899")
+os.environ.setdefault("VISION_MODEL", "florence-2")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -27,15 +28,8 @@ from reference.backend import KINDS  # noqa: E402
 # Fake worker
 # ---------------------------------------------------------------------------
 
-FAKE_ANSWERS = {
-    "Describe this image in detail.": "A login form with username and password fields.",
-    "What is the page title?": "Welcome",
-    # kind question — contains 'input field' so parse_kind maps to "input"
-    None: "This is an input field.",
-}
-
 CALLS = []
-DETECT_ANSWER = "person(0.1,0.2,0.3,0.4)"
+FAKE_BOXES = [{"x1": 6, "y1": 12, "x2": 19, "y2": 25}]
 
 
 class FakeHandler(BaseHTTPRequestHandler):
@@ -43,19 +37,18 @@ class FakeHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         CALLS.append(body)
-        prompt = body["messages"][0]["content"][0]["text"]
-        if "Detect " in prompt:
-            answer = DETECT_ANSWER
-        elif "kind of user-interface" in prompt:
-            answer = "This is an input field."
+        if self.path == "/describe":
+            payload = {"text": "A login form with username and password fields."}
+        elif self.path == "/kind":
+            payload = {"kind": "image"}
+        elif self.path == "/query":
+            payload = {"answer": "Welcome" if body.get("question") == "What is the page title?" else "fallback"}
+        elif self.path == "/detect":
+            payload = {"objects": FAKE_BOXES if body.get("object") == "person" else []}
         else:
-            answer = FAKE_ANSWERS.get(prompt, "fallback answer")
-        payload = {
-            "id": "chatcmpl-fake",
-            "object": "chat.completion",
-            "model": body.get("model", "moondream2"),
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
-        }
+            self.send_response(404)
+            self.end_headers()
+            return
         data = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -99,12 +92,12 @@ client = TestClient(app.app)
 IMG = _png_data_uri()
 
 
-def test_models_lists_moondream2():
+def test_models_lists_florence2():
     r = client.get("/v1/models")
     assert r.status_code == 200
     data = r.json()["data"]
     ids = [m["id"] for m in data]
-    assert "moondream2" in ids
+    assert "florence-2" in ids
     assert data[0]["object"] == "model"
     assert data[0]["owned_by"] == "vision.ffilt.us"
 
@@ -113,7 +106,7 @@ def test_describe_returns_text():
     r = client.post("/v1/describe", json={"image": IMG})
     assert r.status_code == 200
     body = r.json()
-    assert body["model"] == "moondream2"
+    assert body["model"] == "florence-2"
     assert "login form" in body["text"]
 
 
@@ -135,7 +128,7 @@ def test_detect_returns_boxes_or_empty():
     assert r.status_code == 200
     objects = r.json()["objects"]
     assert isinstance(objects, list)
-    # fake worker returns person(0.1,0.2,0.3,0.4) on a 64x64 image
+    # fake worker returns a real box for "person" — verify the pixel shape
     if objects:
         b = objects[0]
         assert set(b) == {"x1", "y1", "x2", "y2"}
