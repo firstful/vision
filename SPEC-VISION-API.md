@@ -87,7 +87,7 @@ Request:
 ```
 Response:
 ```json
-{ "model": "moondream2", "answer": "Welcome" }
+{ "model": "florence-2", "answer": "Welcome" }
 ```
 
 ### `POST /v1/detect`
@@ -124,7 +124,7 @@ Coordinates are pixels in the decoded image, top-left origin.
 {
   "object": "list",
   "data": [{
-    "id": "moondream2",
+    "id": "florence-2",
     "object": "model",
     "created": 0,
     "owned_by": "vision.ffilt.us"
@@ -132,7 +132,7 @@ Coordinates are pixels in the decoded image, top-left origin.
 }
 ```
 
-- At least one model must be advertised; the default id is **`moondream2`**
+- At least one model must be advertised; the default id is **`florence-2`**
   (what consumers request). Additional ids (e.g. `gemini-2.5-flash`) are
   encouraged.
 - The service should reflect provider capability in the model object (e.g.
@@ -186,7 +186,7 @@ never needs `detect` today.
 
 ## 11. Acceptance checklist
 
-- [ ] `GET /v1/models` returns at least `moondream2`.
+- [ ] `GET /v1/models` returns at least `florence-2`.
 - [ ] `POST /v1/describe` returns a dense caption for a sample screenshot.
 - [ ] `POST /v1/kind` output is always one of: button, link, input, image, unknown.
 - [ ] `POST /v1/query` answers a free-form question about an image.
