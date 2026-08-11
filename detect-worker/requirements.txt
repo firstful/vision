@@ -1,7 +1,10 @@
 # torch CPU wheel (no CUDA bloat) from the pytorch index; rest from PyPI.
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch>=2.2
-transformers>=4.40
+# Pinned: transformers 4.54+ moved forced_bos_token_id out of the base config,
+# which breaks Florence-2's remote configuration_florence2.py at load time
+# (AttributeError, observed live 2026-08-10). 4.52.4 is the last known-good.
+transformers==4.52.4
 accelerate
 safetensors
 Pillow

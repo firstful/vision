@@ -30,18 +30,20 @@ from pydantic import BaseModel
 
 # The canonical capability vocabulary lives in the repo's reference/ module
 # (shared with the reference client) — reuse, don't duplicate.
-from reference.backend import KINDS, kind_question, parse_kind
 
 # --------------------------------------------------------------------------
 # Config (env-driven; see Dockerfile + k8s Deployment)
 # --------------------------------------------------------------------------
 
-WORKER_BASE = os.environ.get("VISION_WORKER_BASE", "http://vision-worker:8080")
-WORKER_MODEL = os.environ.get("VISION_WORKER_MODEL", "moondream2")
+# Florence-2 worker: single provider for ALL capabilities (detect/describe/
+# kind/query — see detect-worker/app.py). Moondream2 was dropped 2026-08-10
+# per operator direction: it cannot free-form detect (prose, verified live)
+# and Florence-2 covers every capability with real bounding boxes.
+FLORENCE_BASE = os.environ.get("VISION_FLORENCE_BASE", "http://vision-detect-worker:8080")
 # Extra model ids to advertise (all served by the same worker). Comma list.
 EXTRA_MODELS = [m.strip() for m in os.environ.get("VISION_MODELS", "").split(",") if m.strip()]
-# The default model consumers request (spec §3: defaults to moondream2).
-DEFAULT_MODEL = os.environ.get("VISION_MODEL", "moondream2")
+# The default model consumers request (spec §3: defaults to florence-2).
+DEFAULT_MODEL = os.environ.get("VISION_MODEL", "florence-2")
 # Optional Bearer auth. If set, /v1/* requires Authorization: Bearer <key>.
 API_KEY = os.environ.get("VISION_API_KEY") or None
 # Provider latency cap (spec §7: SHOULD cap ~60s, return 504/500 not hang).
@@ -54,8 +56,6 @@ ALLOWED_MODELS = set(MODELS)
 
 # data:image/jpeg;base64,... or data:image/png;base64,...
 _DATA_URI_RE = re.compile(r"^data:(image/(?:jpeg|png));base64,([A-Za-z0-9+/=\s]+)$")
-# Moondream2 detect output: person(0.1,0.2,0.3,0.4) — normalized coords.
-_BOX_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9_ ]*)\s*\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)")
 
 app = FastAPI(title="vision.ffilt.us", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -129,7 +129,7 @@ def to_data_uri(img: Image.Image, mime: str = "image/jpeg") -> str:
 
 
 # --------------------------------------------------------------------------
-# Provider adapter — OpenAI-compatible chat completions (llama.cpp worker)
+# Provider adapter — Florence-2 worker (single model, all capabilities)
 # --------------------------------------------------------------------------
 
 import httpx  # noqa: E402
@@ -144,122 +144,32 @@ def _http() -> httpx.Client:
     return _client
 
 
-def _chat(prompt: str, image_data_uri: str) -> str:
-    """One chat-completions round-trip to the worker. Raises on failure."""
-    resp = _http().post(
-        f"{WORKER_BASE}/v1/chat/completions",
-        json={
-            "model": WORKER_MODEL,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": image_data_uri}},
-                    ],
-                }
-            ],
-            "temperature": 0.1,
-            "max_tokens": 256,
-        },
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    choices = data.get("choices") or []
-    if not choices:
-        return ""
-    return (choices[0].get("message") or {}).get("content") or ""
-
-
 def _call_capability(cap: str, image_data_uri: str, question: str = "", obj: str = "") -> dict:
-    """Route one capability to the provider; degrade per spec §5/§11.
+    """Forward one capability to the Florence-2 worker; degrade per spec §5/§11.
 
     Returns the response payload. Provider failures propagate as VisionError
-    (500/504) per §7 — except the degraded defaults for kind/detect, which
-    never fail hard (they always have a safe answer).
+    (500/504) per §7 — except kind/detect, which never fail hard (the worker
+    always has a safe answer; transport errors degrade to defaults here).
     """
+    payload: dict = {"image": image_data_uri}
+    if cap == "query":
+        payload["question"] = question
+    if cap == "detect":
+        payload["object"] = obj
     try:
-        if cap == "describe":
-            text = _chat("Describe this image in detail.", image_data_uri)
-            return {"text": text}
-        if cap == "query":
-            answer = _chat(question, image_data_uri)
-            return {"answer": answer}
-        if cap == "kind":
-            answer = _chat(kind_question(), image_data_uri)
-            return {"kind": parse_kind(answer)}
-        if cap == "detect":
-            return {"objects": _detect_boxes(image_data_uri, obj)}
+        resp = _http().post(f"{FLORENCE_BASE}/{cap}", json=payload, timeout=90.0)
+        resp.raise_for_status()
+        return resp.json()
     except httpx.TimeoutException:
         raise VisionError(504, f"provider timed out after {TIMEOUT:.0f}s")
     except httpx.HTTPStatusError as e:
         raise VisionError(500, f"provider error: HTTP {e.response.status_code}")
-    except httpx.TransportError as e:
-        raise VisionError(500, f"provider unreachable: {type(e).__name__}")
-    raise VisionError(500, f"unknown capability: {cap}")
-
-
-# Florence-2 detect worker (real boxes; see detect-worker/app.py). Empty string
-# keeps the legacy Moondream prompt fallback.
-VISION_DETECT_BASE = os.environ.get("VISION_DETECT_BASE", "").rstrip("/")
-
-
-def _detect_boxes(image_data_uri: str, obj: str) -> list[dict]:
-    """Best-effort detect: prompt the model, parse obj(x1,y1,x2,y2) tokens.
-
-    Moondream2 emits normalized (0-1) coordinates like
-    'person(0.1,0.2,0.3,0.4)'. Convert to pixels, top-left origin (spec §4).
-    Any parse failure degrades to [] (spec §5: detect degrades to []).
-    """
-    # Primary path: Florence-2 detect worker (open-vocabulary <OD>).
-    # Moondream2 via llama.cpp cannot free-form detect (verified live 2026-08-10:
-    # every detect prompt returns prose). The API degrades to [] if the worker
-    # is unreachable, per spec §5 — the fallback below rarely fires.
-    if VISION_DETECT_BASE:
-        try:
-            resp = _http().post(
-                f"{VISION_DETECT_BASE}/detect",
-                json={"image": image_data_uri, "object": obj},
-                timeout=90.0,
-            )
-            resp.raise_for_status()
-            return (resp.json() or {}).get("objects") or []
-        except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.TransportError, ValueError):
-            return []
-    try:
-        answer = _chat(f"Detect {obj} in this image. Answer with exactly one line: {obj}(x1,y1,x2,y2)", image_data_uri)
-    except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.TransportError):
-        return []
-    if not answer:
-        return []
-    # Need pixel dimensions for normalized -> pixel conversion.
-    m = _DATA_URI_RE.match(image_data_uri)
-    try:
-        img = decode_image(image_data_uri)[0]
-        width, height = img.size
-    except VisionError:
-        return []
-    boxes = []
-    for match in _BOX_RE.finditer(answer):
-        name = match.group(1).strip().lower()
-        try:
-            x1 = float(match.group(2))
-            y1 = float(match.group(3))
-            x2 = float(match.group(4))
-            y2 = float(match.group(5))
-        except ValueError:
-            continue
-        if obj and obj.lower() not in name:
-            continue
-        boxes.append(
-            {
-                "x1": max(0, round(x1 * width)),
-                "y1": max(0, round(y1 * height)),
-                "x2": min(width, round(x2 * width)),
-                "y2": min(height, round(y2 * height)),
-            }
-        )
-    return boxes
+    except httpx.TransportError:
+        if cap == "kind":
+            return {"kind": "image"}
+        if cap == "detect":
+            return {"objects": []}
+        raise VisionError(500, "provider unreachable")
 
 
 # --------------------------------------------------------------------------

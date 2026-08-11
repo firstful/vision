@@ -76,7 +76,7 @@
 <body>
 <header>
   <h1>vision</h1>
-  <select id="model"><option value="moondream2">moondream2</option></select>
+  <select id="model"><option value="florence-2">florence-2</option></select>
   <button class="ghost" id="clear" title="Clear results">clear</button>
   <span id="status"></span>
 </header>
@@ -104,7 +104,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const modelSel = $("model");
-const DEFAULT_MODEL = "moondream2";   // contract default — works even if /v1/models is unreachable
+const DEFAULT_MODEL = "florence-2";   // contract default — works even if /v1/models is unreachable
 let img = null;          // { dataUri, naturalW, naturalH }
 let boxes = [];          // last detect boxes {x1,y1,x2,y2}
 let busy = false;
@@ -142,7 +142,7 @@ async function pollHealth() {
     const r = await fetch("/health");
     const j = await r.json();
     const el = $("status");
-    if (j.status === "ok") { el.textContent = "worker: ok · " + (j.model || "moondream2"); el.className = "ok"; }
+    if (j.status === "ok") { el.textContent = "worker: ok · " + (j.model || "florence-2"); el.className = "ok"; }
     else { el.textContent = "worker: " + (j.status || "?"); el.className = "warn"; }
   } catch (e) { /* keep the models line; health flaps on deploys */ }
 }

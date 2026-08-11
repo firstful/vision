@@ -1,21 +1,21 @@
-"""Florence-2 detect worker — real bounding-box object detection for vision.ffilt.us.
+"""Florence-2 vision worker — the single model behind vision.ffilt.us.
 
-Moondream2 via llama.cpp cannot do free-form detection (verified live 2026-08-10:
-every detect prompt returns prose, never `object(x1,y1,x2,y2)` — the reference
-moondream2 detect uses structured decoding with a special tokenizer that the
-GGUF build lacks). The SPEC-VISION-API capability matrix lists Florence-2 as the
-detect-capable provider, so /v1/detect routes here (VISION_DETECT_BASE in the
-api service).
+All capabilities on one model (SPEC-VISION-API contract v2):
 
-One internal endpoint, mirroring the vision-worker pattern:
+    POST /describe {"image": <data URI>}                    -> {"text": ...}
+    POST /kind     {"image": <data URI>}                    -> {"kind": "photo"|"screenshot"|"document"}
+    POST /query    {"image": <data URI>, "question": ...}   -> {"answer": ...}
+    POST /detect   {"image": <data URI>, "object": ...}     -> {"objects": [{x1,y1,x2,y2}, ...]}
 
-    POST /detect  {"image": "<data:image/jpeg;base64,...>", "object": "cat"}
-    -> {"objects": [{"x1":..,"y1":..,"x2":..,"y2":..}, ...]}   # pixels, top-left
+Moondream2 was dropped 2026-08-10 (operator direction): the llama.cpp GGUF
+cannot free-form detect — every detect prompt returns prose, never
+object(x1,y1,x2,y2). The reference moondream2 detect uses structured decoding
+with a special tokenizer the GGUF lacks. Florence-2 (<OD>, open-vocabulary)
+is the spec matrix's detect-capable provider and covers the other three
+capabilities too (<DETAILED_CAPTION>, <VQA>, heuristic kind).
 
-Strategy: try the object-specific prompt "<OD>{object}" first; if it yields no
-boxes, run bare "<OD>" (all objects) and filter by label (substring + tiny
-synonym map). Coordinates come from processor.post_process_generation with
-image_size -> pixel space. Degrades to {"objects": []} — never raises.
+Coordinates are PIXELS, top-left origin (spec §4), in the downscaled
+(<=1024px) image space — the same space the UI overlays boxes on.
 
 Model is baked into the image at /opt/florence2 (snapshot_download at build
 time) — no runtime download, no hostPath, nonroot.
@@ -48,7 +48,7 @@ SYNONYMS = {
     "potted plant": ["potted plant", "plant"],
 }
 
-app = FastAPI(title="vision-detect-worker", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="vision-florence-worker", docs_url=None, redoc_url=None, openapi_url=None)
 
 _model = None
 _processor = None
@@ -77,6 +77,39 @@ def health():
     return {"status": "ok", "model": "florence-2" if _model is not None else "loading"}
 
 
+def _decode(uri: str) -> Image.Image | None:
+    m = _DATA_URI_RE.match(uri.strip())
+    if not m:
+        return None
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(m.group(2)))).convert("RGB")
+    except Exception:
+        return None
+    w, h = img.size
+    longest = max(w, h)
+    if longest > MAX_EDGE:
+        s = MAX_EDGE / longest
+        img = img.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
+    return img
+
+
+def _generate(img: Image.Image, prompt: str, task: str, max_new_tokens: int = 1024) -> dict:
+    """One Florence-2 forward pass; returns the parsed answer dict."""
+    import torch
+
+    inputs = _processor(text=prompt, images=img, return_tensors="pt")
+    with torch.no_grad():
+        gen = _model.generate(
+            input_ids=inputs["input_ids"],
+            pixel_values=inputs["pixel_values"],
+            max_new_tokens=max_new_tokens,
+            do_sample=False,
+            num_beams=3,
+        )
+    text = _processor.batch_decode(gen, skip_special_tokens=False)[0]
+    return _processor.post_process_generation(text, task=task, image_size=img.size)
+
+
 def _match(label: str, obj: str) -> bool:
     """Label matches the requested object (case-insensitive substring + synonyms)."""
     l = (label or "").lower()
@@ -91,48 +124,18 @@ def _match(label: str, obj: str) -> bool:
     return False
 
 
-def _run_detect(img: Image.Image, prompt: str) -> list:
-    """One Florence-2 <OD> pass; returns [(bbox, label)] in pixel coords."""
-    import torch
-
-    inputs = _processor(text=prompt, images=img, return_tensors="pt")
-    with torch.no_grad():
-        gen = _model.generate(
-            input_ids=inputs["input_ids"],
-            pixel_values=inputs["pixel_values"],
-            max_new_tokens=1024,
-            do_sample=False,
-            num_beams=3,
-        )
-    text = _processor.batch_decode(gen, skip_special_tokens=False)[0]
-    parsed = _processor.post_process_generation(text, task="<OD>", image_size=img.size)
-    od = parsed.get("<OD>") or {}
-    bboxes = od.get("bboxes") or []
-    labels = od.get("labels") or []
-    return list(zip(bboxes, labels))
-
-
-def _detect(image_data_uri: str, obj: str) -> list[dict]:
+def _detect(img: Image.Image, obj: str) -> list[dict]:
     if _model is None:
         return []
-    m = _DATA_URI_RE.match(image_data_uri.strip())
-    if not m:
-        return []
-    try:
-        img = Image.open(io.BytesIO(base64.b64decode(m.group(2)))).convert("RGB")
-    except Exception:
-        return []
-    w, h = img.size
-    longest = max(w, h)
-    if longest > MAX_EDGE:
-        s = MAX_EDGE / longest
-        img = img.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
-
     with _lock:  # serialize generate() on the single CPU model
-        hits = [(b, l) for b, l in _run_detect(img, f"<OD>{obj}") if _match(l, obj)]
-        if not hits:
-            hits = [(b, l) for b, l in _run_detect(img, "<OD>") if _match(l, obj)]
-
+        hits = []
+        for prompt in (f"<OD>{obj}", "<OD>"):
+            parsed = _generate(img, prompt, "<OD>")
+            od = parsed.get("<OD>") or {}
+            bboxes, labels = od.get("bboxes") or [], od.get("labels") or []
+            hits = [(b, l) for b, l in zip(bboxes, labels) if _match(l, obj)]
+            if hits:
+                break
     objects = []
     for bbox, _label in hits:
         try:
@@ -150,13 +153,95 @@ def _detect(image_data_uri: str, obj: str) -> list[dict]:
     return objects
 
 
-class DetectRequest(BaseModel):
+def _describe(img: Image.Image) -> str:
+    if _model is None:
+        return ""
+    with _lock:
+        parsed = _generate(img, "<DETAILED_CAPTION>", "<DETAILED_CAPTION>", max_new_tokens=512)
+    cap = parsed.get("<DETAILED_CAPTION>") or ""
+    return cap.strip()
+
+
+def _answer_question(img: Image.Image, question: str) -> str:
+    if _model is None:
+        return ""
+    with _lock:
+        parsed = _generate(img, f"<VQA>{question}", "<VQA>", max_new_tokens=256)
+    ans = parsed.get("<VQA>") or ""
+    return ans.strip()
+
+
+def _kind(img: Image.Image) -> str:
+    """Cheap heuristic: photo vs screenshot vs document (no model call).
+
+    Screenshots have far fewer unique colors and large uniform regions;
+    photos have camera EXIF when available.
+    """
+    try:
+        exif = img.getexif()
+        if any(t in exif for t in (271, 272, 274, 305, 306)):  # Make/Model/Orientation
+            return "photo"
+    except Exception:
+        pass
+    # Downscale to <=96px, count unique colors.
+    small = img.copy()
+    small.thumbnail((96, 96), Image.LANCZOS)
+    try:
+        colors = small.getcolors(maxcolors=1 << 24)
+    except ValueError:
+        colors = None
+    unique = len(colors) if colors else 1 << 24
+    if unique < 2048:
+        return "screenshot"
+    if unique < 32768 and (img.width * img.height) <= 4_000_000:
+        # Small images with limited palette are usually renders/screenshots.
+        return "screenshot"
+    return "photo"
+
+
+class ImageRequest(BaseModel):
     image: str
+
+
+class QueryRequest(ImageRequest):
+    question: str
+
+
+class DetectRequest(ImageRequest):
     object: str
+
+
+@app.post("/describe")
+def describe(req: ImageRequest):
+    img = _decode(req.image)
+    if img is None:
+        return JSONResponse(status_code=400, content={"error": {"message": "invalid image"}})
+    return {"text": _describe(img)}
+
+
+@app.post("/kind")
+def kind(req: ImageRequest):
+    img = _decode(req.image)
+    if img is None:
+        return JSONResponse(status_code=400, content={"error": {"message": "invalid image"}})
+    return {"kind": _kind(img)}
+
+
+@app.post("/query")
+def query(req: QueryRequest):
+    if not req.question.strip():
+        return JSONResponse(status_code=400, content={"error": {"message": "question is required"}})
+    img = _decode(req.image)
+    if img is None:
+        return JSONResponse(status_code=400, content={"error": {"message": "invalid image"}})
+    return {"answer": _answer_question(img, req.question)}
 
 
 @app.post("/detect")
 def detect(req: DetectRequest):
     if not req.object.strip():
         return JSONResponse(status_code=400, content={"error": {"message": "object is required"}})
-    return {"objects": _detect(req.image, req.object)}
+    img = _decode(req.image)
+    if img is None:
+        return JSONResponse(status_code=400, content={"error": {"message": "invalid image"}})
+    return {"objects": _detect(img, req.object)}
