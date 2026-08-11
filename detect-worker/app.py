@@ -129,9 +129,14 @@ def _detect(img: Image.Image, obj: str) -> list[dict]:
         return []
     with _lock:  # serialize generate() on the single CPU model
         hits = []
-        for prompt in (f"<OD>{obj}", "<OD>"):
-            parsed = _generate(img, prompt, "<OD>")
-            od = parsed.get("<OD>") or {}
+        # Specific-object pass: <OPEN_VOCABULARY_DETECTION>{obj} (the <OD>
+        # token asserts "only token in the text" — it is all-objects only).
+        for prompt, task in (
+            (f"<OPEN_VOCABULARY_DETECTION>{obj}", "<OPEN_VOCABULARY_DETECTION>"),
+            ("<OD>", "<OD>"),
+        ):
+            parsed = _generate(img, prompt, task)
+            od = parsed.get(task) or {}
             bboxes, labels = od.get("bboxes") or [], od.get("labels") or []
             hits = [(b, l) for b, l in zip(bboxes, labels) if _match(l, obj)]
             if hits:
